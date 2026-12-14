@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-14
+
+### Security
+- `LoggingMiddleware` no longer logs the full request URI. Userinfo (`user:password@`) and the fragment are removed, and every query parameter value is replaced with `REDACTED` (parameter names are kept; entries without a value or with only `=` padding, such as `?TOKEN` or `?dG9rZW4==`, are replaced as a whole), so reset tokens, API keys and credentials no longer reach the logs in plaintext. Values in the URI path are logged unless path redaction is configured (see Added).
+- `LoggingMiddleware` no longer logs exception messages by default, because they can contain personal data (for example email addresses in database duplicate-key errors). Enable them with the new `logExceptionMessage` constructor argument or the `request_logging.log_exception_message` config key.
+- The Mezzio `ConfigProvider` no longer registers `Psr\Log\LoggerInterface` as a `NullLogger`, which could override the application's logger depending on config order. `LoggingMiddlewareFactory` still falls back to a `NullLogger` when no logger is registered.
+
+### Added
+- Opt-in URI path redaction: the `redactPathPatterns` constructor argument of `LoggingMiddleware` (or the `request_logging.redact_path_patterns` config key) takes PCRE patterns, and every match in the logged path is replaced with `REDACTED`, for example `'#(?<=/reset/)[^/]+#'` for `/password/reset/<token>`. An invalid pattern throws `InvalidArgumentException` when the middleware is created.
+- Dependabot configuration for Composer and GitHub Actions updates (weekly).
+
+### Changed
+- Behaviour change: the `uri` log field contains the redacted URI, and the `exception` field of "Request failed with exception" is omitted unless message logging is enabled.
+- Behaviour change: applications that relied on this package's `LoggerInterface` service must register their own logger.
+- PHP requirement raised to `~8.4.28 || ~8.5.13 || ~8.6.0` (8.4.28 and 8.5.13 are security releases). PHP 8.6 is now supported.
+- Updated development dependencies: phpunit/phpunit ^13.5, phpstan/phpstan ^2.4, slevomat/coding-standard ^8.32, squizlabs/php_codesniffer ^4.0.4, monolog/monolog ^3.13, nyholm/psr7 ^1.8.2 (older releases emit PHP 8.4 deprecations).
+
 ## [1.2.1] - 2026-10-22
 
 ### Fixed
@@ -40,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Comprehensive test suite
 - Complete documentation with examples
 
+[Unreleased]: https://github.com/methorz/http-request-logger/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/methorz/http-request-logger/releases/tag/v1.3.0
 [1.2.1]: https://github.com/methorz/http-request-logger/releases/tag/v1.2.1
 [1.2.0]: https://github.com/methorz/http-request-logger/releases/tag/v1.2.0
 [1.1.0]: https://github.com/methorz/http-request-logger/releases/tag/v1.1.0

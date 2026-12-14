@@ -6,6 +6,14 @@
 | ------- | ------------------ |
 | 1.x     | :white_check_mark: |
 
+## Security Advisories
+
+| Affected versions | Fixed in | Issue |
+| ----------------- | -------- | ----- |
+| <= 1.2.1 | 1.3.0 | `LoggingMiddleware` logged the full request URI (userinfo `user:password@`, query values such as reset tokens and API keys) and raw exception messages (which can contain personal data) in plaintext. The Mezzio `ConfigProvider` registered a `NullLogger` as `LoggerInterface`, which could replace the application's logger. |
+
+Upgrade to 1.3.0 or later. Logs written by affected versions may contain credentials or personal data: review and purge them according to your retention policy.
+
 ## Reporting a Vulnerability
 
 We take security vulnerabilities seriously. If you discover a security issue, please report it responsibly.
@@ -63,7 +71,8 @@ $logger->info('Request', ['headers' => $headers]);
 ### What Gets Logged by Default
 
 The middleware logs:
-- Request method and URI (may contain query params)
+- Request method and URI, without userinfo and fragment, with every query value replaced
+  by `REDACTED` (path segments are logged unless `redactPathPatterns` is configured)
 - Response status code
 - Execution time and memory usage
 - Request ID

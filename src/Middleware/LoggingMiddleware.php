@@ -6,14 +6,28 @@ namespace MethorZ\RequestLogger\Middleware;
 
 use MethorZ\RequestLogger\Logger\PerformanceLogger;
 use MethorZ\RequestLogger\Processor\RequestIdProcessor;
+use InvalidArgumentException;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Message\UriInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use Psr\Log\LoggerInterface;
 use Throwable;
 
+use function array_filter;
+use function array_map;
+use function explode;
+use function implode;
+use function method_exists;
 use function microtime;
+use function preg_last_error_msg;
+use function preg_match;
+use function preg_replace;
+use function sprintf;
+use function strpos;
+use function substr;
+use function trim;
 
 /**
  * PSR-15 middleware for automatic request logging with performance tracking
@@ -24,6 +38,16 @@ use function microtime;
  * - Logs exceptions with request context
  * - Adds request ID to response header
  *
+ * Privacy defaults:
+ * - Logged URIs never contain userinfo (user:password@) or fragments, and
+ *   every query parameter value is replaced with "REDACTED" (names are kept;
+ *   entries without a value, or with only "=" padding, are redacted whole)
+ * - Exception messages are only logged when $logExceptionMessage is true,
+ *   because they often contain personal data (e.g. emails in SQL errors)
+ * - The URI path is logged as it is, unless $redactPathPatterns is set: every
+ *   match of these PCRE patterns in the path is replaced with "REDACTED"
+ *   (e.g. '#(?<=/reset/)[^/]+#' for /password/reset/<token>)
+ *
  * Usage:
  * ```php
  * $app->pipe(new LoggingMiddleware($logger));
@@ -31,13 +55,31 @@ use function microtime;
  */
 final readonly class LoggingMiddleware implements MiddlewareInterface
 {
+    private const string REDACTED = 'REDACTED';
+
     private PerformanceLogger $perfLogger;
 
+    /**
+     * @param list<string> $redactPathPatterns PCRE patterns; each match in the URI path is logged as "REDACTED"
+     *
+     * @throws InvalidArgumentException When a path redaction pattern is not a valid regular expression
+     */
     public function __construct(
         private LoggerInterface $logger,
         private ?RequestIdProcessor $requestIdProcessor = null,
         private bool $addRequestIdHeader = true,
+        private bool $logExceptionMessage = false,
+        private array $redactPathPatterns = [],
     ) {
+        foreach ($redactPathPatterns as $pattern) {
+            // The warning of an invalid pattern is turned into an exception below
+            if (@preg_match($pattern, '') === false) {
+                throw new InvalidArgumentException(
+                    sprintf('Invalid path redaction pattern "%s": %s', $pattern, preg_last_error_msg()),
+                );
+            }
+        }
+
         $this->perfLogger = new PerformanceLogger($logger);
     }
 
@@ -54,11 +96,13 @@ final readonly class LoggingMiddleware implements MiddlewareInterface
             $this->logger->pushProcessor($processor);
         }
 
+        $uri = $this->sanitizeUri($request->getUri());
+
         // Log request start
         $startTime = microtime(true);
         $this->logger->info('Request started', [
             'method' => $request->getMethod(),
-            'uri' => (string) $request->getUri(),
+            'uri' => $uri,
             'request_id' => $requestId,
         ]);
 
@@ -69,7 +113,7 @@ final readonly class LoggingMiddleware implements MiddlewareInterface
             // Log successful completion
             $this->perfLogger->logRequest($startTime, [
                 'method' => $request->getMethod(),
-                'uri' => (string) $request->getUri(),
+                'uri' => $uri,
                 'status' => $response->getStatusCode(),
                 'request_id' => $requestId,
             ]);
@@ -81,14 +125,19 @@ final readonly class LoggingMiddleware implements MiddlewareInterface
 
             return $response;
         } catch (Throwable $e) {
-            // Log error
-            $this->logger->error('Request failed with exception', [
+            // Log error; the message is opt-in because it may contain personal data
+            $context = [
                 'method' => $request->getMethod(),
-                'uri' => (string) $request->getUri(),
-                'exception' => $e->getMessage(),
+                'uri' => $uri,
                 'exception_class' => $e::class,
                 'request_id' => $requestId,
-            ]);
+            ];
+
+            if ($this->logExceptionMessage) {
+                $context['exception'] = $e->getMessage();
+            }
+
+            $this->logger->error('Request failed with exception', $context);
 
             // Re-throw exception
             throw $e;
@@ -98,5 +147,63 @@ final readonly class LoggingMiddleware implements MiddlewareInterface
                 $this->logger->popProcessor();
             }
         }
+    }
+
+    /**
+     * Strip userinfo and fragment, redact configured path parts and every query parameter value
+     */
+    private function sanitizeUri(UriInterface $uri): string
+    {
+        $query = $uri->getQuery();
+        $sanitized = (string) $uri
+            ->withUserInfo('')
+            ->withQuery('')
+            ->withFragment('')
+            ->withPath($this->redactPath($uri->getPath()));
+
+        if ($query === '') {
+            return $sanitized;
+        }
+
+        $pairs = array_filter(explode('&', $query), static fn(string $pair): bool => $pair !== '');
+        $redacted = array_map(self::redactQueryPair(...), $pairs);
+
+        return $sanitized . '?' . implode('&', $redacted);
+    }
+
+    /**
+     * Replace every match of the configured patterns; fails closed by
+     * redacting the whole path when a pattern cannot be applied
+     */
+    private function redactPath(string $path): string
+    {
+        if ($this->redactPathPatterns === []) {
+            return $path;
+        }
+
+        return preg_replace($this->redactPathPatterns, self::REDACTED, $path) ?? '/' . self::REDACTED;
+    }
+
+    /**
+     * Keep the parameter name and redact its value. The whole entry is
+     * redacted when it cannot be told apart from a bare secret: entries
+     * without "=" (e.g. "?TOKEN") and entries whose value is empty or only
+     * "=" characters (e.g. base64 padding in "?dG9rZW4==").
+     */
+    private static function redactQueryPair(string $pair): string
+    {
+        $separator = strpos($pair, '=');
+
+        if ($separator === false) {
+            return self::REDACTED;
+        }
+
+        $value = substr($pair, $separator + 1);
+
+        if (trim($value, '=') === '') {
+            return self::REDACTED;
+        }
+
+        return substr($pair, 0, $separator) . '=' . self::REDACTED;
     }
 }

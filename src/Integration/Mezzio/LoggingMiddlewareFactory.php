@@ -23,8 +23,10 @@ use Psr\Log\NullLogger;
  * return [
  *     'request_logging' => [
  *         'add_request_id_header' => true,
- *         'log_request_body' => false,
- *         'log_response_body' => false,
+ *         // Opt-in: exception messages may contain personal data
+ *         'log_exception_message' => false,
+ *         // Opt-in: PCRE patterns; each match in the URI path is logged as "REDACTED"
+ *         'redact_path_patterns' => ['#(?<=/reset/)[^/]+#'],
  *     ],
  * ];
  * ```
@@ -33,7 +35,7 @@ final class LoggingMiddlewareFactory
 {
     public function __invoke(ContainerInterface $container): LoggingMiddleware
     {
-        // Try to get logger, fallback to NullLogger if somehow not available
+        // Use the application's logger; fall back to NullLogger when none is registered
         $logger = $container->has(LoggerInterface::class)
             ? $container->get(LoggerInterface::class)
             : new NullLogger();
@@ -41,15 +43,25 @@ final class LoggingMiddlewareFactory
         // Read configuration from container (if available)
         $config = $container->has('config') ? $container->get('config') : [];
 
-        /** @var array{add_request_id_header?: bool, log_request_body?: bool, log_response_body?: bool} $loggingConfig */
+        /**
+         * @var array{
+         *     add_request_id_header?: bool,
+         *     log_exception_message?: bool,
+         *     redact_path_patterns?: list<string>,
+         * } $loggingConfig
+         */
         $loggingConfig = $config['request_logging'] ?? [];
 
         // Extract configuration with sensible defaults
         $addRequestIdHeader = $loggingConfig['add_request_id_header'] ?? true;
+        $logExceptionMessage = $loggingConfig['log_exception_message'] ?? false;
+        $redactPathPatterns = $loggingConfig['redact_path_patterns'] ?? [];
 
         return new LoggingMiddleware(
             logger: $logger,
             addRequestIdHeader: $addRequestIdHeader,
+            logExceptionMessage: $logExceptionMessage,
+            redactPathPatterns: $redactPathPatterns,
         );
     }
 }

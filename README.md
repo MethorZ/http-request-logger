@@ -5,7 +5,7 @@
 [![CI](https://github.com/MethorZ/http-request-logger/actions/workflows/ci.yml/badge.svg)](https://github.com/MethorZ/http-request-logger/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/MethorZ/http-request-logger/graph/badge.svg)](https://codecov.io/gh/MethorZ/http-request-logger)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%209-brightgreen.svg)](https://phpstan.org/)
-[![PHP Version](https://img.shields.io/badge/php-~8.4.27%20%7C%7C%20~8.5.12-blue)](https://php.net)
+[![PHP Version](https://img.shields.io/badge/php-~8.4.28%20%7C%7C%20~8.5.13%20%7C%7C%20~8.6.0-blue)](https://php.net)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 Automatically add request IDs and performance metrics to all logs in PSR-15 middleware applications. Zero configuration, framework-agnostic, production-ready.
@@ -91,15 +91,15 @@ use MethorZ\RequestLogger\Logger\PerformanceLogger;
 
 $perfLogger = new PerformanceLogger($logger);
 
-// Method 1: Start/End
-$perfLogger->start('database-query');
-$users = $repository->findAll();
-$perfLogger->end('database-query', ['query' => 'SELECT * FROM users']);
-
-// Method 2: Measure callable
+// Method 1: Measure callable (preferred, logs even if the callable throws)
 $result = $perfLogger->measure('api-call', function () use ($apiClient) {
     return $apiClient->fetchData();
 }, ['endpoint' => '/api/users']);
+
+// Method 2: Manual timing
+$startTime = microtime(true);
+$users = $repository->findAll();
+$perfLogger->logOperation('database-query', $startTime, ['query' => 'SELECT * FROM users']);
 
 // Method 3: Log request performance
 $startTime = microtime(true);
@@ -141,7 +141,31 @@ $middleware = new LoggingMiddleware($logger, $processor);
 
 // Disable X-Request-ID header
 $middleware = new LoggingMiddleware($logger, null, false);
+
+// Opt in to logging exception messages (may contain personal data)
+$middleware = new LoggingMiddleware($logger, logExceptionMessage: true);
+
+// Opt in to path redaction: every match of these PCRE patterns is logged as REDACTED
+$middleware = new LoggingMiddleware($logger, redactPathPatterns: [
+    '#(?<=/reset/)[^/]+#',   // /password/reset/abc123 -> /password/reset/REDACTED
+    '#(?<=/invite/)[^/]+#',
+]);
 ```
+
+An invalid pattern throws `InvalidArgumentException` when the middleware is created.
+
+**Privacy defaults**:
+
+- The logged `uri` never contains userinfo (`user:password@`) or the fragment.
+- Every query parameter value is replaced with `REDACTED`; parameter names are kept.
+  Entries without a value (`?TOKEN`) or with only `=` padding (`?dG9rZW4==`) are
+  replaced with `REDACTED` as a whole, because they may be bare secrets.
+  `https://user:pw@example.com/reset?token=abc&page=2` is logged as
+  `https://example.com/reset?token=REDACTED&page=REDACTED`.
+- Values in the URI path are logged as they are, unless you configure path redaction
+  (see below).
+- Exception messages are not logged unless `logExceptionMessage` is `true`,
+  because messages such as database duplicate-key errors can contain emails.
 
 **What It Logs**:
 
@@ -172,14 +196,13 @@ Request completion:
 }
 ```
 
-Exception:
+Exception (an `"exception"` field with the message is added only when `logExceptionMessage` is enabled):
 ```json
 {
     "message": "Request failed with exception",
     "context": {
         "method": "POST",
         "uri": "https://example.com/api/users",
-        "exception": "User not found",
         "exception_class": "App\\Exception\\NotFoundException",
         "request_id": "req_673e5c2f47a0c1.23456789"
     }
@@ -210,11 +233,12 @@ $client->request('POST', '/api/service-b', [
 Track slow operations:
 
 ```php
-$perfLogger->start('slow-operation');
-$result = $this->processData($largeDataset);
-$perfLogger->end('slow-operation', [
-    'records_processed' => count($largeDataset),
-], LogLevel::WARNING); // Use WARNING level if it's slow
+$result = $perfLogger->measure(
+    'slow-operation',
+    fn () => $this->processData($largeDataset),
+    ['records_processed' => count($largeDataset)],
+    LogLevel::WARNING, // Use WARNING level if it's slow
+);
 ```
 
 ### **Production Debugging**
@@ -262,6 +286,21 @@ return [
 
 // config/pipeline.php
 $app->pipe(LoggingMiddleware::class);
+```
+
+When you use `MethorZ\RequestLogger\Integration\Mezzio\ConfigProvider`, the bundled
+`LoggingMiddlewareFactory` uses your `LoggerInterface` service, or a `NullLogger` when none
+is registered. The package does not register a `LoggerInterface` service itself. Options:
+
+```php
+// config/autoload/request-logging.global.php
+return [
+    'request_logging' => [
+        'add_request_id_header' => true,
+        'log_exception_message' => false, // opt-in: messages may contain personal data
+        'redact_path_patterns' => ['#(?<=/reset/)[^/]+#'], // opt-in: matches in the path are logged as REDACTED
+    ],
+];
 ```
 
 ---
