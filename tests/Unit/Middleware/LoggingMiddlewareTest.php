@@ -7,6 +7,7 @@ namespace MethorZ\RequestLogger\Tests\Unit\Middleware;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
 use MethorZ\RequestLogger\Middleware\LoggingMiddleware;
+use MethorZ\RequestLogger\Processor\RequestIdProcessor;
 use MethorZ\RequestLogger\Tests\Support\RecordingLogger;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
@@ -103,6 +104,58 @@ final class LoggingMiddlewareTest extends TestCase
         $handler = $this->createMockHandler(new Response());
 
         $middleware->process($request, $handler);
+    }
+
+    public function testSharedProcessorGetsFreshRequestIdPerRequest(): void
+    {
+        $logger = new RecordingLogger();
+        $processor = new RequestIdProcessor();
+        $middleware = new LoggingMiddleware($logger, $processor);
+
+        $first = $middleware->process(new ServerRequest('GET', '/a'), $this->createMockHandler(new Response()));
+        $second = $middleware->process(new ServerRequest('GET', '/b'), $this->createMockHandler(new Response()));
+
+        $this->assertNotSame($first->getHeaderLine('X-Request-ID'), $second->getHeaderLine('X-Request-ID'));
+        $this->assertNotSame(
+            $logger->records[0]['context']['request_id'],
+            $logger->records[2]['context']['request_id'],
+        );
+    }
+
+    public function testSharedProcessorIsClearedAfterRequest(): void
+    {
+        $processor = new RequestIdProcessor();
+        $middleware = new LoggingMiddleware(new RecordingLogger(), $processor);
+
+        $response = $middleware->process(new ServerRequest('GET', '/a'), $this->createMockHandler(new Response()));
+
+        $this->assertNotSame($response->getHeaderLine('X-Request-ID'), $processor->getRequestId());
+    }
+
+    public function testSharedProcessorIsClearedWhenHandlerThrows(): void
+    {
+        $processor = new RequestIdProcessor('stale');
+        $middleware = new LoggingMiddleware(new RecordingLogger(), $processor);
+
+        try {
+            $middleware->process(new ServerRequest('GET', '/a'), $this->createThrowingHandler());
+            $this->fail('Expected exception was not rethrown');
+        } catch (\RuntimeException) {
+        }
+
+        $this->assertNotSame('stale', $processor->getRequestId());
+    }
+
+    public function testRedactsPathParameterValues(): void
+    {
+        $logger = new RecordingLogger();
+        $middleware = new LoggingMiddleware($logger);
+
+        $request = new ServerRequest('GET', '/app;jsessionid=ABC123/page;v=2;flag?x=1');
+        $middleware->process($request, $this->createMockHandler(new Response()));
+
+        $expected = '/app;jsessionid=REDACTED/page;v=REDACTED;flag?x=REDACTED';
+        $this->assertSame($expected, $logger->contextOf('Request started')['uri']);
     }
 
     public function testRedactsUserInfoAndQueryValuesFromLoggedUri(): void

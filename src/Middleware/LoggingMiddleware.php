@@ -36,7 +36,9 @@ use function trim;
  * - Assigns unique request ID to each request
  * - Logs request start/end with performance metrics
  * - Logs exceptions with request context
- * - Adds request ID to response header
+ * - Adds request ID to response header (not possible when the handler throws:
+ *   an exception carries no response, so the ID is only in the logs then)
+ * - Resets a shared RequestIdProcessor per request and clears it afterwards
  *
  * Privacy defaults:
  * - Logged URIs never contain userinfo (user:password@) or fragments, and
@@ -44,7 +46,9 @@ use function trim;
  *   entries without a value, or with only "=" padding, are redacted whole)
  * - Exception messages are only logged when $logExceptionMessage is true,
  *   because they often contain personal data (e.g. emails in SQL errors)
- * - The URI path is logged as it is, unless $redactPathPatterns is set: every
+ * - Path parameter values (";jsessionid=abc" becomes ";jsessionid=REDACTED") are
+ *   always redacted; names are kept
+ * - The rest of the URI path is logged as it is, unless $redactPathPatterns is set: every
  *   match of these PCRE patterns in the path is replaced with "REDACTED"
  *   (e.g. '#(?<=/reset/)[^/]+#' for /password/reset/<token>)
  *
@@ -87,9 +91,9 @@ final readonly class LoggingMiddleware implements MiddlewareInterface
         ServerRequestInterface $request,
         RequestHandlerInterface $handler,
     ): ResponseInterface {
-        // Get or create request ID processor
+        // A shared processor must never carry an ID over from another request
         $processor = $this->requestIdProcessor ?? new RequestIdProcessor();
-        $requestId = $processor->getRequestId();
+        $requestId = $processor->reset();
 
         // Add processor to logger if using Monolog
         if (method_exists($this->logger, 'pushProcessor')) {
@@ -146,6 +150,8 @@ final readonly class LoggingMiddleware implements MiddlewareInterface
             if (method_exists($this->logger, 'popProcessor')) {
                 $this->logger->popProcessor();
             }
+
+            $processor->clear();
         }
     }
 
@@ -177,6 +183,9 @@ final readonly class LoggingMiddleware implements MiddlewareInterface
      */
     private function redactPath(string $path): string
     {
+        // Path parameters (";jsessionid=...") often carry session identifiers
+        $path = preg_replace('/;([^\/;?=]*)=[^\/;?]+/', ';$1=' . self::REDACTED, $path) ?? '/' . self::REDACTED;
+
         if ($this->redactPathPatterns === []) {
             return $path;
         }

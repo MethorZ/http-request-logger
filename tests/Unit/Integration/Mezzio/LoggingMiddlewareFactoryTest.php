@@ -8,6 +8,8 @@ use MethorZ\RequestLogger\Integration\Mezzio\LoggingMiddlewareFactory;
 use MethorZ\RequestLogger\Tests\Support\RecordingLogger;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
+use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use Psr\Container\NotFoundExceptionInterface;
@@ -76,6 +78,57 @@ final class LoggingMiddlewareFactoryTest extends TestCase
         $middleware->process(new ServerRequest('GET', '/reset/abc123'), $this->handler());
 
         $this->assertSame('/reset/REDACTED', $logger->contextOf('Request started')['uri']);
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     */
+    #[DataProvider('invalidConfigProvider')]
+    public function testRejectsInvalidConfigTypes(array $config, string $expectedMessage): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage($expectedMessage);
+
+        (new LoggingMiddlewareFactory())($this->container(['config' => ['request_logging' => $config]]));
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>, string}>
+     */
+    public static function invalidConfigProvider(): iterable
+    {
+        yield 'string false for header flag' => [['add_request_id_header' => 'false'], 'add_request_id_header'];
+        yield 'int for exception flag' => [['log_exception_message' => 1], 'log_exception_message'];
+        yield 'string patterns' => [['redact_path_patterns' => '#x#'], 'redact_path_patterns'];
+        yield 'non-string pattern' => [['redact_path_patterns' => [42]], 'redact_path_patterns'];
+    }
+
+    public function testRejectsNonArrayRequestLoggingConfig(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('request_logging');
+
+        (new LoggingMiddlewareFactory())($this->container(['config' => ['request_logging' => 'on']]));
+    }
+
+    public function testRejectsInvalidRedactionPatternFromConfig(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        (new LoggingMiddlewareFactory())($this->container([
+            'config' => ['request_logging' => ['redact_path_patterns' => ['not a pattern']]],
+        ]));
+    }
+
+    public function testAcceptsExplicitBooleanConfig(): void
+    {
+        $middleware = (new LoggingMiddlewareFactory())($this->container([
+            'config' => ['request_logging' => ['add_request_id_header' => false]],
+        ]));
+
+        $response = $middleware->process(new ServerRequest('GET', '/'), $this->handler());
+
+        $this->assertFalse($response->hasHeader('X-Request-ID'));
     }
 
     private function processFailingRequest(MiddlewareInterface $middleware): void

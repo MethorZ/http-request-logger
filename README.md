@@ -72,6 +72,8 @@ $logger->info('User logged in', ['user_id' => 123]);
 // Log output includes: {"message": "User logged in", "extra": {"request_id": "req_..."}"}
 ```
 
+IDs are `req_` followed by 32 random hex characters (128 bits from `random_bytes()`).
+
 **Custom Request ID**:
 ```php
 $processor = new RequestIdProcessor('custom-request-id');
@@ -81,6 +83,15 @@ $processor = new RequestIdProcessor('custom-request-id');
 ```php
 $requestId = $processor->getRequestId();
 ```
+
+**New request**: a processor instance keeps its ID until you change it. Call `reset()` once per
+request (it returns the new ID, or uses the one you pass) and `clear()` when the request ends. In
+a long-running worker (Swoole, RoadRunner, ReactPHP) a shared instance would otherwise stamp every
+request with the same ID. `LoggingMiddleware` does both for you.
+
+> Register the processor **either** on the logger yourself (`pushProcessor()`) **or** pass it to
+> `LoggingMiddleware`, which pushes it for the duration of each request and pops it afterwards.
+> Doing both registers it twice.
 
 ### **Performance Logger**
 
@@ -135,8 +146,11 @@ use MethorZ\RequestLogger\Processor\RequestIdProcessor;
 // Basic usage
 $middleware = new LoggingMiddleware($logger);
 
-// Custom request ID processor
-$processor = new RequestIdProcessor('custom-id');
+// Shared request ID processor (e.g. from your container): the middleware calls reset()
+// at the start of every request, so each request gets a fresh ID, and clear() at the end.
+// An ID passed to the constructor is therefore replaced; do not also push this processor
+// onto the logger yourself, the middleware does that per request.
+$processor = new RequestIdProcessor();
 $middleware = new LoggingMiddleware($logger, $processor);
 
 // Disable X-Request-ID header
@@ -162,7 +176,8 @@ An invalid pattern throws `InvalidArgumentException` when the middleware is crea
   replaced with `REDACTED` as a whole, because they may be bare secrets.
   `https://user:pw@example.com/reset?token=abc&page=2` is logged as
   `https://example.com/reset?token=REDACTED&page=REDACTED`.
-- Values in the URI path are logged as they are, unless you configure path redaction
+- Path parameter values are replaced with `REDACTED` (`/app;jsessionid=abc` is logged as `/app;jsessionid=REDACTED`); names are kept.
+- Other values in the URI path are logged as they are, unless you configure path redaction
   (see below).
 - Exception messages are not logged unless `logExceptionMessage` is `true`,
   because messages such as database duplicate-key errors can contain emails.
@@ -176,7 +191,7 @@ Request start:
     "context": {
         "method": "POST",
         "uri": "https://example.com/api/users",
-        "request_id": "req_673e5c2f47a0c1.23456789"
+        "request_id": "req_5f0c1b7e9a3d4c28b61e0f7a92d4c3e8"
     }
 }
 ```
@@ -191,7 +206,7 @@ Request completion:
         "status": 201,
         "duration_ms": 127.45,
         "memory_peak_mb": 15.2,
-        "request_id": "req_673e5c2f47a0c1.23456789"
+        "request_id": "req_5f0c1b7e9a3d4c28b61e0f7a92d4c3e8"
     }
 }
 ```
@@ -204,7 +219,7 @@ Exception (an `"exception"` field with the message is added only when `logExcept
         "method": "POST",
         "uri": "https://example.com/api/users",
         "exception_class": "App\\Exception\\NotFoundException",
-        "request_id": "req_673e5c2f47a0c1.23456789"
+        "request_id": "req_5f0c1b7e9a3d4c28b61e0f7a92d4c3e8"
     }
 }
 ```
@@ -247,7 +262,7 @@ Find all logs for a specific request:
 
 ```bash
 # Filter logs by request ID
-cat app.log | jq 'select(.extra.request_id == "req_673e5c2f47a0c1.23456789")'
+cat app.log | jq 'select(.extra.request_id == "req_5f0c1b7e9a3d4c28b61e0f7a92d4c3e8")'
 ```
 
 ---
@@ -273,6 +288,8 @@ return [
                 $logger->pushHandler(new StreamHandler('php://stdout', Logger::INFO));
                 return $logger;
             },
+            // Shared instance: LoggingMiddleware resets it for every request and pushes it
+            // onto the logger itself, so do not call $logger->pushProcessor() for it as well
             RequestIdProcessor::class => fn() => new RequestIdProcessor(),
             LoggingMiddleware::class => function (ContainerInterface $container): LoggingMiddleware {
                 return new LoggingMiddleware(
@@ -303,6 +320,15 @@ return [
 ];
 ```
 
+The factory checks option types strictly: the two flags must be booleans (a string such as `"false"`
+is rejected instead of being treated as true) and `redact_path_patterns` must be a list of strings.
+Otherwise it throws `InvalidArgumentException`.
+
+**X-Request-ID and exceptions**: the header is added to responses the handler returns. When the
+handler throws, there is no response to add it to (the exception propagates, as PSR-15 requires),
+so the ID appears only in the "Request failed with exception" log record. Put an error handler
+inside this middleware if error responses must carry the header.
+
 ---
 
 ## 📊 Log Structure
@@ -321,7 +347,7 @@ All logs follow a consistent structure for easy parsing:
     "channel": "app",
     "datetime": "2024-11-26T10:30:45.123456+00:00",
     "extra": {
-        "request_id": "req_673e5c2f47a0c1.23456789"
+        "request_id": "req_5f0c1b7e9a3d4c28b61e0f7a92d4c3e8"
     }
 }
 ```
@@ -348,6 +374,9 @@ $logger->pushHandler($handler);
 // Add request ID processor
 $logger->pushProcessor(new RequestIdProcessor());
 ```
+
+Without `LoggingMiddleware`, call `reset()` on that processor at the start of each request. With the
+middleware, hand the processor to the middleware instead of pushing it yourself.
 
 ---
 
